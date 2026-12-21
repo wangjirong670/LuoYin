@@ -1,0 +1,29 @@
+[package]
+name = "luoyin-ledger"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Layer 0+1 deterministic fact ledger, verification gate, and kernel extension slots for luoyin"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Hard invariant: zero LLM, zero tokio, zero networking; strictly synchronous and deterministic.
+chardetng = { workspace = true }
+chrono = { workspace = true }
+dunce = { workspace = true }
+encoding_rs = { workspace = true }
+gix = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

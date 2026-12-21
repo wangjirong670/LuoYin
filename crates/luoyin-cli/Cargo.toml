@@ -1,0 +1,34 @@
+[package]
+name = "luoyin-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "BusyBox-grade minimal reference userspace shell (luoyin) for development and verification"
+
+[lints]
+workspace = true
+
+[features]
+default = ["mcp"]
+mcp = ["luoyin-daemon/mcp", "luoyin-runtime/mcp"]
+
+[[bin]]
+name = "luoyin"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+luoyin-daemon = { workspace = true, default-features = false }
+luoyin-ledger = { workspace = true }
+luoyin-runtime = { workspace = true, default-features = false }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }

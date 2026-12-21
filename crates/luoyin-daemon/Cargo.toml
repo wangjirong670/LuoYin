@@ -1,0 +1,46 @@
+[package]
+name = "luoyin-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Layer 3 headless HTTP/SSE syscall daemon (luoyind) for luoyin"
+
+[lints]
+workspace = true
+
+[features]
+default = ["mcp"]
+mcp = ["luoyin-runtime/mcp"]
+
+[[bin]]
+name = "luoyind"
+path = "src/main.rs"
+
+[dependencies]
+axum = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+dunce = { workspace = true }
+futures = { workspace = true }
+gix = { workspace = true }
+luoyin-ledger = { workspace = true }
+luoyin-runtime = { workspace = true, default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net", "signal"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }

@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/luoyin-ledger",
+    "crates/luoyin-runtime",
+    "crates/luoyin-daemon",
+    "crates/luoyin-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-only"
+authors = ["wangjirong670"]
+repository = "https://github.com/wangjirong670/luoyin"
+readme = "README.md"
+keywords = ["ledger", "gitoxide", "audit", "ai-agent", "verification"]
+categories = ["command-line-utilities", "development-tools"]
+
+[workspace.dependencies]
+luoyin-ledger = { version = "0.1.0", path = "crates/luoyin-ledger" }
+luoyin-runtime = { version = "0.1.0", path = "crates/luoyin-runtime" }
+luoyin-daemon = { version = "0.1.0", path = "crates/luoyin-daemon" }
+axum = "0.8"
+bytes = "1"
+chardetng = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+dunce = "1"
+encoding_rs = "0.8"
+eventsource-stream = "0.2"
+futures = "0.3"
+gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "blob-diff", "merge", "notes", "parallel"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["stream", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "v5"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
