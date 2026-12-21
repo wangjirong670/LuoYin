@@ -8,20 +8,20 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-only"
 authors = ["wangjirong670"]
-repository = "https://github.com/wangjirong670/luoyin"
+repository = "https://github.com/wangjirong670/LuoYin"
 readme = "README.md"
 keywords = ["ledger", "gitoxide", "audit", "ai-agent", "verification"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-luoyin-ledger = { version = "0.1.0", path = "crates/luoyin-ledger" }
-luoyin-runtime = { version = "0.1.0", path = "crates/luoyin-runtime" }
-luoyin-daemon = { version = "0.1.0", path = "crates/luoyin-daemon" }
+luoyin-ledger = { version = "0.1.1", path = "crates/luoyin-ledger" }
+luoyin-runtime = { version = "0.1.1", path = "crates/luoyin-runtime" }
+luoyin-daemon = { version = "0.1.1", path = "crates/luoyin-daemon" }
 axum = "0.8"
 bytes = "1"
 chardetng = "0.1"

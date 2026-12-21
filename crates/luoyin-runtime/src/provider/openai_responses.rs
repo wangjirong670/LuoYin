@@ -222,8 +222,11 @@ impl Provider for OpenAiResponsesProvider {
                     }
                 };
                 let data = event.data.trim();
-                if data.is_empty() || data == "[DONE]" {
+                if data.is_empty() {
                     continue;
+                }
+                if data == "[DONE]" {
+                    break;
                 }
                 let Ok(val) = serde_json::from_str::<Value>(data) else {
                     continue;
@@ -326,6 +329,7 @@ impl Provider for OpenAiResponsesProvider {
                                 let _ = tx.send(StreamEvent::Usage { usage }).await;
                             }
                         }
+                        break;
                     }
                     "error" | "response.failed" => {
                         let msg = val
@@ -360,5 +364,177 @@ impl Provider for OpenAiResponsesProvider {
 
             send_terminal_done(&tx, finish_reason).await;
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::ProviderKind;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    async fn read_full_http_request(socket: &mut tokio::net::TcpStream) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        while let Ok(n) = socket.read(&mut tmp).await {
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                header_end = Some(end);
+                let headers = String::from_utf8_lossy(&buf[..end]);
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                        && let Ok(len) = v.trim().parse::<usize>()
+                    {
+                        content_len = len;
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buf.len() >= end + content_len
+            {
+                break;
+            }
+        }
+    }
+
+    async fn spawn_handshake_reset_server(
+        raw_response: String,
+        trigger_reset: Arc<Notify>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                read_full_http_request(&mut socket).await;
+                let _ = socket.write_all(raw_response.as_bytes()).await;
+                let _ = socket.flush().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), trigger_reset.notified()).await;
+                #[allow(deprecated)]
+                let _ = socket.set_linger(Some(Duration::ZERO));
+                drop(socket);
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    async fn run_and_collect(
+        provider: OpenAiResponsesProvider,
+        trigger_reset: Arc<Notify>,
+        should_trigger: impl Fn(&StreamEvent) -> bool,
+    ) -> Vec<StreamEvent> {
+        let (tx, mut rx) = mpsc::channel(32);
+        let task = tokio::spawn(async move {
+            provider
+                .stream_chat(
+                    vec![ChatMessage::user("ping")],
+                    Vec::new(),
+                    ChatRequestOptions::default(),
+                    tx,
+                    CancellationToken::new(),
+                )
+                .await;
+        });
+        let mut events = Vec::new();
+        let mut triggered = false;
+        while let Some(ev) = rx.recv().await {
+            if !triggered && should_trigger(&ev) {
+                triggered = true;
+                trigger_reset.notify_one();
+            }
+            events.push(ev);
+        }
+        if !triggered {
+            trigger_reset.notify_one();
+        }
+        task.await.expect("stream task");
+        events
+    }
+
+    #[tokio::test]
+    async fn tcp_reset_after_response_completed_succeeds() {
+        let sse = concat!(
+            "HTTP/1.0 200 OK\r\n",
+            "Content-Type: text/event-stream\r\n",
+            "Connection: close\r\n\r\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+        );
+        let trigger = Arc::new(Notify::new());
+        let base_url = spawn_handshake_reset_server(sse.to_string(), Arc::clone(&trigger)).await;
+        let provider = OpenAiResponsesProvider::new(ProviderConfig {
+            kind: ProviderKind::OpenAiResponses,
+            base_url,
+            api_key: "test-key".into(),
+            model: "resp-test".into(),
+            max_tokens: None,
+            anthropic_version: None,
+        })
+        .expect("provider");
+
+        let events =
+            run_and_collect(provider, trigger, |e| matches!(e, StreamEvent::Usage { .. })).await;
+        assert!(
+            !events.iter().any(|e| matches!(e, StreamEvent::Error { .. })),
+            "unexpected error event: {events:?}"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Done {
+                finish_reason: FinishReason::Stop
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn mid_stream_abort_before_completed_still_emits_error() {
+        let chunk = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"cut\"}\n\n";
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+            chunk.len(),
+            chunk
+        );
+        let trigger = Arc::new(Notify::new());
+        let base_url = spawn_handshake_reset_server(raw, Arc::clone(&trigger)).await;
+        let provider = OpenAiResponsesProvider::new(ProviderConfig {
+            kind: ProviderKind::OpenAiResponses,
+            base_url,
+            api_key: "test-key".into(),
+            model: "resp-test".into(),
+            max_tokens: None,
+            anthropic_version: None,
+        })
+        .expect("provider");
+
+        let events = run_and_collect(provider, trigger, |e| {
+            matches!(e, StreamEvent::ContentDelta { text } if text == "cut")
+        })
+        .await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ContentDelta { text } if text == "cut")),
+            "expected partial delta before mid-stream abort, got: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, StreamEvent::Error { .. })),
+            "expected StreamEvent::Error on mid-stream abort, got: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, StreamEvent::Done { .. })),
+            "must not emit Done on mid-stream abort: {events:?}"
+        );
     }
 }

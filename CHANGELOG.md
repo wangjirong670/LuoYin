@@ -5,6 +5,16 @@ All notable changes to `luoyin` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-21
+
+### Fixed
+- **Trailing TCP reset tolerance on SSE providers (`luoyin-runtime`)**:
+  - `OpenAiChatProvider`: track `saw_finish_reason` and `saw_usage`, exit cleanly once both are observed, bound trailing post-`finish_reason` reads with a 200ms timeout, and treat trailing transport/decode errors (such as `WSAECONNRESET` from local HTTP/1.0 inference proxies) as normal stream completion instead of discarding completed output or tool calls.
+  - `AnthropicMessagesProvider`: track `saw_stop_reason` from `message_delta`, exit cleanly on `message_stop` or after a 200ms post-stop grace window, and tolerate trailing transport resets once a non-empty `stop_reason` has been received.
+  - `OpenAiResponsesProvider`: exit cleanly upon terminal `response.completed` / `response.incomplete` events (and `[DONE]`) and tolerate trailing stream errors after terminal completion.
+  - Mid-stream disconnects before any terminal completion signal continue to emit `StreamEvent::Error` without fail-open degradation.
+- Aligned workspace `repository` metadata URL to `https://github.com/wangjirong670/LuoYin`.
+
 ## [0.1.0] - 2026-12-21
 
 Initial open-source kernel release of `luoyin` (落印) — a pure-Rust, domain-neutral fact ledger and thin cognitive kernel built with strict separation of mechanism and policy (`edition = "2024"`, `rust-version = "1.95"`, `unsafe_code = "forbid"`).
@@ -52,4 +62,5 @@ Initial open-source kernel release of `luoyin` (落印) — a pure-Rust, domain-
 - `cargo test --workspace --no-default-features`
 - `cargo tree -p luoyin-ledger -e normal` (verified synchronous-only, zero async/network/LLM)
 
-[0.1.0]: https://github.com/wangjirong670/luoyin/releases/tag/v0.1.0
+[0.1.1]: https://github.com/wangjirong670/LuoYin/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/wangjirong670/LuoYin/releases/tag/v0.1.0

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
@@ -16,6 +17,11 @@ use crate::provider::{
     ChatRequestOptions, Provider, ProviderConfig, ToolDefinitionSpec, send_terminal_done,
     send_terminal_error, send_terminal_interrupted,
 };
+
+/// Short grace window after observing a terminal `finish_reason` without `usage`,
+/// allowing providers that emit a trailing standalone usage chunk while preventing
+/// keep-open endpoints from hanging indefinitely.
+const POST_FINISH_TAIL_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 pub struct OpenAiChatProvider {
@@ -117,15 +123,32 @@ impl Provider for OpenAiChatProvider {
             let mut stream = resp.bytes_stream().eventsource();
             let mut pending_calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
             let mut finish_reason = FinishReason::Stop;
+            let mut saw_finish_reason = false;
+            let mut saw_usage = false;
             let mut think_parser = ThinkTagParser::new();
 
             loop {
-                let next_item = tokio::select! {
-                    _ = cancel.cancelled() => {
-                        send_terminal_interrupted(&tx, "流式响应已取消").await;
-                        return;
+                let next_item = if saw_finish_reason {
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            send_terminal_interrupted(&tx, "流式响应已取消").await;
+                            return;
+                        }
+                        timed = tokio::time::timeout(POST_FINISH_TAIL_TIMEOUT, stream.next()) => {
+                            match timed {
+                                Ok(item) => item,
+                                Err(_) => break,
+                            }
+                        }
                     }
-                    item = stream.next() => item,
+                } else {
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            send_terminal_interrupted(&tx, "流式响应已取消").await;
+                            return;
+                        }
+                        item = stream.next() => item,
+                    }
                 };
 
                 let Some(event_res) = next_item else {
@@ -134,6 +157,11 @@ impl Provider for OpenAiChatProvider {
                 let event = match event_res {
                     Ok(ev) => ev,
                     Err(e) => {
+                        // Local HTTP/1.0 proxies (e.g., Python BaseHTTP) may close the socket
+                        // abruptly with TCP RST right after flushing the terminal SSE frame.
+                        if saw_finish_reason {
+                            break;
+                        }
                         send_terminal_error(&tx, format!("OpenAI Chat SSE 解析失败: {e}")).await;
                         return;
                     }
@@ -153,6 +181,7 @@ impl Provider for OpenAiChatProvider {
                 if let Some(usage) = parse_openai_usage(&val)
                     && !usage.is_empty()
                 {
+                    saw_usage = true;
                     let _ = tx.send(StreamEvent::Usage { usage }).await;
                 }
 
@@ -212,13 +241,22 @@ impl Provider for OpenAiChatProvider {
                         }
                     }
 
-                    if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+                    if let Some(reason) = choice
+                        .get("finish_reason")
+                        .and_then(Value::as_str)
+                        .filter(|r| !r.is_empty())
+                    {
                         finish_reason = match reason {
                             "tool_calls" | "function_call" => FinishReason::ToolCalls,
                             "length" => FinishReason::Length,
                             _ => FinishReason::Stop,
                         };
+                        saw_finish_reason = true;
                     }
+                }
+
+                if saw_finish_reason && saw_usage {
+                    break;
                 }
             }
 
@@ -329,4 +367,238 @@ fn parse_openai_usage(val: &Value) -> Option<TokenUsage> {
         cache_read_tokens,
         cache_write_tokens: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::ProviderKind;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    /// Read an entire HTTP/1.x request (headers + Content-Length body) so the client finishes
+    /// `req.send()` cleanly before the server writes the SSE response.
+    async fn read_full_http_request(socket: &mut tokio::net::TcpStream) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        while let Ok(n) = socket.read(&mut tmp).await {
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                header_end = Some(end);
+                let headers = String::from_utf8_lossy(&buf[..end]);
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                        && let Ok(len) = v.trim().parse::<usize>()
+                    {
+                        content_len = len;
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buf.len() >= end + content_len
+            {
+                break;
+            }
+        }
+    }
+
+    /// Spawn a raw TCP server that writes `raw_response`, waits until `trigger_reset` fires
+    /// (proving the client already parsed the response headers & frames), and then forces a
+    /// real TCP RST (`SO_LINGER = 0`), reproducing Windows Python `BaseHTTP/0.6`.
+    async fn spawn_handshake_reset_server(
+        raw_response: String,
+        trigger_reset: Arc<Notify>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                read_full_http_request(&mut socket).await;
+                let _ = socket.write_all(raw_response.as_bytes()).await;
+                let _ = socket.flush().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), trigger_reset.notified()).await;
+                #[allow(deprecated)]
+                let _ = socket.set_linger(Some(Duration::ZERO));
+                drop(socket);
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    /// Run `stream_chat` concurrently while inspecting events, notifying `trigger_reset` once
+    /// `should_trigger` observes that the client has consumed the expected SSE frame(s).
+    async fn run_and_collect(
+        provider: OpenAiChatProvider,
+        trigger_reset: Arc<Notify>,
+        should_trigger: impl Fn(&StreamEvent) -> bool,
+    ) -> Vec<StreamEvent> {
+        let (tx, mut rx) = mpsc::channel(32);
+        let task = tokio::spawn(async move {
+            provider
+                .stream_chat(
+                    vec![ChatMessage::user("ping")],
+                    Vec::new(),
+                    ChatRequestOptions::default(),
+                    tx,
+                    CancellationToken::new(),
+                )
+                .await;
+        });
+        let mut events = Vec::new();
+        let mut triggered = false;
+        while let Some(ev) = rx.recv().await {
+            if !triggered && should_trigger(&ev) {
+                triggered = true;
+                trigger_reset.notify_one();
+            }
+            events.push(ev);
+        }
+        if !triggered {
+            trigger_reset.notify_one();
+        }
+        task.await.expect("stream task");
+        events
+    }
+
+    #[tokio::test]
+    async fn http10_tcp_reset_after_finish_reason_with_usage_succeeds() {
+        let sse = concat!(
+            "HTTP/1.0 200 OK\r\n",
+            "Content-Type: text/event-stream\r\n",
+            "Connection: close\r\n\r\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
+        );
+        let trigger = Arc::new(Notify::new());
+        let base_url = spawn_handshake_reset_server(sse.to_string(), Arc::clone(&trigger)).await;
+        let provider = OpenAiChatProvider::new(ProviderConfig {
+            kind: ProviderKind::OpenAiChat,
+            base_url,
+            api_key: "test-key".into(),
+            model: "local-test".into(),
+            max_tokens: None,
+            anthropic_version: None,
+        })
+        .expect("provider");
+
+        let events =
+            run_and_collect(provider, trigger, |e| matches!(e, StreamEvent::Usage { .. })).await;
+        assert!(
+            !events.iter().any(|e| matches!(e, StreamEvent::Error { .. })),
+            "unexpected error event: {events:?}"
+        );
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ContentDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "hello world");
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Usage { .. })));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Done {
+                finish_reason: FinishReason::Stop
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn truncated_stream_after_tool_calls_finish_reason_without_usage_succeeds() {
+        let chunk = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"calling\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"calc\",\"arguments\":\"{\\\"expr\\\":\\\"1+1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        );
+        // Deliberately omit the terminating `0\r\n\r\n` chunk and force TCP RST once the client
+        // has received the SSE stream, so `stream.next()` hits a real transport/decode error right
+        // after `finish_reason = "tool_calls"` without usage.
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+            chunk.len(),
+            chunk
+        );
+        let trigger = Arc::new(Notify::new());
+        let base_url = spawn_handshake_reset_server(raw, Arc::clone(&trigger)).await;
+        let provider = OpenAiChatProvider::new(ProviderConfig {
+            kind: ProviderKind::OpenAiChat,
+            base_url,
+            api_key: "test-key".into(),
+            model: "local-test".into(),
+            max_tokens: None,
+            anthropic_version: None,
+        })
+        .expect("provider");
+
+        let events = run_and_collect(provider, trigger, |e| {
+            matches!(e, StreamEvent::ContentDelta { text } if text == "calling")
+        })
+        .await;
+        assert!(
+            !events.iter().any(|e| matches!(e, StreamEvent::Error { .. })),
+            "unexpected error event: {events:?}"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCallCompleted { calls }
+                if calls.len() == 1 && calls[0].function.name == "calc"
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Done {
+                finish_reason: FinishReason::ToolCalls
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn mid_stream_abort_before_finish_reason_still_emits_error() {
+        let chunk = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n";
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+            chunk.len(),
+            chunk
+        );
+        let trigger = Arc::new(Notify::new());
+        let base_url = spawn_handshake_reset_server(raw, Arc::clone(&trigger)).await;
+        let provider = OpenAiChatProvider::new(ProviderConfig {
+            kind: ProviderKind::OpenAiChat,
+            base_url,
+            api_key: "test-key".into(),
+            model: "local-test".into(),
+            max_tokens: None,
+            anthropic_version: None,
+        })
+        .expect("provider");
+
+        let events = run_and_collect(provider, trigger, |e| {
+            matches!(e, StreamEvent::ContentDelta { text } if text == "partial")
+        })
+        .await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ContentDelta { text } if text == "partial")),
+            "expected partial delta before mid-stream abort, got: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, StreamEvent::Error { .. })),
+            "expected StreamEvent::Error on mid-stream abort, got: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, StreamEvent::Done { .. })),
+            "must not emit Done on mid-stream abort: {events:?}"
+        );
+    }
 }

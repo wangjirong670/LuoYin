@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
@@ -18,6 +19,7 @@ use crate::provider::{
 
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 4096;
+const POST_STOP_TAIL_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 pub struct AnthropicMessagesProvider {
@@ -254,14 +256,30 @@ impl Provider for AnthropicMessagesProvider {
             let mut tool_blocks: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
             let mut usage = TokenUsage::default();
             let mut finish_reason = FinishReason::Stop;
+            let mut saw_stop_reason = false;
 
             loop {
-                let next_item = tokio::select! {
-                    _ = cancel.cancelled() => {
-                        send_terminal_interrupted(&tx, "流式响应已取消").await;
-                        return;
+                let next_item = if saw_stop_reason {
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            send_terminal_interrupted(&tx, "流式响应已取消").await;
+                            return;
+                        }
+                        timed = tokio::time::timeout(POST_STOP_TAIL_TIMEOUT, stream.next()) => {
+                            match timed {
+                                Ok(item) => item,
+                                Err(_) => break,
+                            }
+                        }
                     }
-                    item = stream.next() => item,
+                } else {
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            send_terminal_interrupted(&tx, "流式响应已取消").await;
+                            return;
+                        }
+                        item = stream.next() => item,
+                    }
                 };
 
                 let Some(event_res) = next_item else {
@@ -270,6 +288,11 @@ impl Provider for AnthropicMessagesProvider {
                 let event = match event_res {
                     Ok(ev) => ev,
                     Err(e) => {
+                        // Tolerate abrupt TCP RST / EOF after `message_delta` already reported
+                        // a non-empty `stop_reason` while waiting for `message_stop`.
+                        if saw_stop_reason {
+                            break;
+                        }
                         send_terminal_error(&tx, format!("Anthropic SSE 解析失败: {e}")).await;
                         return;
                     }
@@ -362,18 +385,23 @@ impl Provider for AnthropicMessagesProvider {
                             .get("delta")
                             .and_then(|d| d.get("stop_reason"))
                             .and_then(Value::as_str)
+                            .filter(|r| !r.is_empty())
                         {
                             finish_reason = match reason {
                                 "tool_use" => FinishReason::ToolCalls,
                                 "max_tokens" => FinishReason::Length,
                                 _ => FinishReason::Stop,
                             };
+                            saw_stop_reason = true;
                         }
                         if let Some(u) = val.get("usage")
                             && let Some(out) = u.get("output_tokens").and_then(Value::as_u64)
                         {
                             usage.output_tokens = Some(out);
                         }
+                    }
+                    "message_stop" => {
+                        break;
                     }
                     "error" => {
                         let msg = val
@@ -418,5 +446,193 @@ impl Provider for AnthropicMessagesProvider {
 
             send_terminal_done(&tx, finish_reason).await;
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::ProviderKind;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    async fn read_full_http_request(socket: &mut tokio::net::TcpStream) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        while let Ok(n) = socket.read(&mut tmp).await {
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                header_end = Some(end);
+                let headers = String::from_utf8_lossy(&buf[..end]);
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                        && let Ok(len) = v.trim().parse::<usize>()
+                    {
+                        content_len = len;
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buf.len() >= end + content_len
+            {
+                break;
+            }
+        }
+    }
+
+    async fn spawn_handshake_reset_server(
+        raw_response: String,
+        trigger_reset: Arc<Notify>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                read_full_http_request(&mut socket).await;
+                let _ = socket.write_all(raw_response.as_bytes()).await;
+                let _ = socket.flush().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), trigger_reset.notified()).await;
+                #[allow(deprecated)]
+                let _ = socket.set_linger(Some(Duration::ZERO));
+                drop(socket);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    async fn run_and_collect(
+        provider: AnthropicMessagesProvider,
+        trigger_reset: Arc<Notify>,
+        should_trigger: impl Fn(&StreamEvent) -> bool,
+    ) -> Vec<StreamEvent> {
+        let (tx, mut rx) = mpsc::channel(32);
+        let task = tokio::spawn(async move {
+            provider
+                .stream_chat(
+                    vec![ChatMessage::user("ping")],
+                    Vec::new(),
+                    ChatRequestOptions::default(),
+                    tx,
+                    CancellationToken::new(),
+                )
+                .await;
+        });
+        let mut events = Vec::new();
+        let mut triggered = false;
+        while let Some(ev) = rx.recv().await {
+            if !triggered && should_trigger(&ev) {
+                triggered = true;
+                trigger_reset.notify_one();
+            }
+            events.push(ev);
+        }
+        if !triggered {
+            trigger_reset.notify_one();
+        }
+        task.await.expect("stream task");
+        events
+    }
+
+    #[tokio::test]
+    async fn tcp_reset_after_message_delta_stop_reason_succeeds() {
+        let chunk = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"verified\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n",
+        );
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+            chunk.len(),
+            chunk
+        );
+        let trigger = Arc::new(Notify::new());
+        let base_url = spawn_handshake_reset_server(raw, Arc::clone(&trigger)).await;
+        let provider = AnthropicMessagesProvider::new(ProviderConfig {
+            kind: ProviderKind::AnthropicMessages,
+            base_url,
+            api_key: "test-key".into(),
+            model: "claude-test".into(),
+            max_tokens: None,
+            anthropic_version: None,
+        })
+        .expect("provider");
+
+        let events = run_and_collect(provider, trigger, |e| {
+            matches!(e, StreamEvent::ContentDelta { text } if text == "verified")
+        })
+        .await;
+        assert!(
+            !events.iter().any(|e| matches!(e, StreamEvent::Error { .. })),
+            "unexpected error event: {events:?}"
+        );
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ContentDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "verified");
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Usage { .. })));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Done {
+                finish_reason: FinishReason::Stop
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn mid_stream_abort_before_stop_reason_still_emits_error() {
+        let chunk = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"half\"}}\n\n",
+        );
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+            chunk.len(),
+            chunk
+        );
+        let trigger = Arc::new(Notify::new());
+        let base_url = spawn_handshake_reset_server(raw, Arc::clone(&trigger)).await;
+        let provider = AnthropicMessagesProvider::new(ProviderConfig {
+            kind: ProviderKind::AnthropicMessages,
+            base_url,
+            api_key: "test-key".into(),
+            model: "claude-test".into(),
+            max_tokens: None,
+            anthropic_version: None,
+        })
+        .expect("provider");
+
+        let events = run_and_collect(provider, trigger, |e| {
+            matches!(e, StreamEvent::ContentDelta { text } if text == "half")
+        })
+        .await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ContentDelta { text } if text == "half")),
+            "expected partial delta before mid-stream abort, got: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, StreamEvent::Error { .. })),
+            "expected StreamEvent::Error on mid-stream abort, got: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, StreamEvent::Done { .. })),
+            "must not emit Done on mid-stream abort: {events:?}"
+        );
     }
 }
