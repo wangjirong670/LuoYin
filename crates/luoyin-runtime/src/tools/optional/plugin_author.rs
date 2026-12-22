@@ -247,10 +247,14 @@ fn validate_write_rel_path(raw: &str) -> Result<PathBuf, String> {
         .next()
         .and_then(|c| c.as_os_str().to_str())
         .unwrap_or("");
-    if first.eq_ignore_ascii_case("sources") {
+    // Win32 strips trailing dots/spaces from path components, so `sources.` would
+    // otherwise address the real `sources` directory on Windows. Compare the
+    // normalized component so the protected names cannot be aliased.
+    let normalized = first.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    if normalized == "sources" {
         return Err("write_file 严禁写入 sources/（真源只能通过 import_source 逐字节导入）".into());
     }
-    if first.eq_ignore_ascii_case(".mcp.json") {
+    if normalized == ".mcp.json" {
         return Err("write_file 严禁写入或修改 .mcp.json（MCP 挂载配置受内核保护）".into());
     }
     Ok(clean)
@@ -278,4 +282,32 @@ fn validate_relative_subpath(raw: &str) -> Result<PathBuf, String> {
         return Err("路径不能为空".into());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_path_normalizes_win32_trailing_dots_and_spaces_for_protected_names() {
+        for raw in [
+            "sources/evil.txt",
+            "sources./evil.txt",
+            "sources.../evil.txt",
+            "sources /evil.txt",
+            "SOURCES./evil.txt",
+            ".mcp.json",
+            ".mcp.json.",
+            ".mcp.json..",
+            ".mcp.json ",
+            ".MCP.JSON.",
+        ] {
+            assert!(
+                validate_write_rel_path(raw).is_err(),
+                "protected alias must be rejected: {raw}"
+            );
+        }
+        assert!(validate_write_rel_path("skills/demo/SKILL.md").is_ok());
+        assert!(validate_write_rel_path(".claude-plugin/plugin.json").is_ok());
+    }
 }

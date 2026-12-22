@@ -487,6 +487,16 @@ async fn mounted_plugin_is_write_protected_and_optional_plugin_author_enforces_b
     fs::write(mounted.join("sources").join("doc.txt"), "Mounted truth.\n").unwrap();
     fs::write(mounted.join(".mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
 
+    // Mounted plugin with neither `sources/` nor `.mcp.json` yet. On Windows,
+    // names with trailing dots alias the eventual protected names.
+    let bare = plugins_dir.join("bare-pack");
+    fs::create_dir_all(bare.join(".claude-plugin")).unwrap();
+    fs::write(
+        bare.join(".claude-plugin").join("plugin.json"),
+        r#"{"name":"bare-pack","version":"1.0.0"}"#,
+    )
+    .unwrap();
+
     let ext_source = tmp.path().join("external.txt");
     fs::write(&ext_source, "External verbatim source.\n").unwrap();
 
@@ -590,6 +600,25 @@ async fn mounted_plugin_is_write_protected_and_optional_plugin_author_enforces_b
             .await;
         assert!(mut_src.is_error, "write_file sources/ must be blocked for {pid}");
     }
+
+    // (d) Protected targets that do not exist yet must not be reachable through
+    // Win32 trailing-dot/trailing-space aliases.
+    for raw in ["sources./fake.txt", "sources /fake.txt", ".mcp.json.", ".mcp.json "] {
+        let out = author
+            .execute(
+                json!({
+                    "action": "write_file",
+                    "plugin_id": "bare-pack",
+                    "rel_path": raw,
+                    "content": "forged"
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(out.is_error, "protected alias must be blocked: {raw}");
+    }
+    assert!(!bare.join("sources").exists());
+    assert!(!bare.join(".mcp.json").exists());
 
     // Authoring a brand-new unmounted plugin + verbatim import_source also succeeds cleanly.
     let ok_manifest = author
