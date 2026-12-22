@@ -18,7 +18,7 @@ use luoyin_runtime::{
     ActiveLedgerBinding, AgentRuntime, AgentTranscriptTarget, AttachmentRef, AttachmentStore,
     ChatMessage, ChatRequestOptions, FinishReason, LoadedTranscript, PluginRegistry, Provider,
     ProviderKind, ProviderProbeResult, ReasoningEffort, Role, StreamEvent, TokenUsage, Tool,
-    ToolContext, ToolDefinitionSpec, ToolRegistry, TranscriptRecord, TranscriptStore,
+    ToolContext, ToolDefinitionSpec, ToolPolicy, ToolRegistry, TranscriptRecord, TranscriptStore,
     build_provider, compact_history_deterministic, probe_models,
 };
 use serde::Serialize;
@@ -406,6 +406,7 @@ pub struct DaemonEngine {
     custom_evaluators: RwLock<Vec<(String, Arc<dyn CustomCheckHandler>)>>,
     gate_policy: RwLock<Arc<dyn GatePolicy>>,
     extra_tools: RwLock<Vec<Arc<dyn Tool>>>,
+    tool_policy: Option<Arc<dyn ToolPolicy>>,
     #[cfg(feature = "mcp")]
     mcp_tools: RwLock<Arc<Vec<Arc<luoyin_runtime::McpProxyTool>>>>,
     #[cfg(feature = "mcp")]
@@ -436,6 +437,28 @@ impl DaemonEngine {
         gate_policy: Arc<dyn GatePolicy>,
         extra_tools: Vec<Arc<dyn Tool>>,
     ) -> Arc<Self> {
+        Self::with_extensions_and_tool_policy(
+            config,
+            provider,
+            custom_evaluators,
+            gate_policy,
+            extra_tools,
+            None,
+        )
+    }
+
+    /// Same extension slots as [`Self::with_extensions`], plus an optional
+    /// host-supplied restrict-only [`ToolPolicy`]. The policy is applied to
+    /// the model-visible tool registry before each turn; it cannot add tools
+    /// or override any kernel verification/permission invariant.
+    pub fn with_extensions_and_tool_policy(
+        config: DaemonConfig,
+        provider: Arc<dyn Provider>,
+        custom_evaluators: Vec<(String, Arc<dyn CustomCheckHandler>)>,
+        gate_policy: Arc<dyn GatePolicy>,
+        extra_tools: Vec<Arc<dyn Tool>>,
+        tool_policy: Option<Arc<dyn ToolPolicy>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             runtime: RwLock::new((config, provider)),
             subagent_providers: RwLock::new(BTreeMap::new()),
@@ -447,6 +470,7 @@ impl DaemonEngine {
             custom_evaluators: RwLock::new(custom_evaluators),
             gate_policy: RwLock::new(gate_policy),
             extra_tools: RwLock::new(extra_tools),
+            tool_policy,
             #[cfg(feature = "mcp")]
             mcp_tools: RwLock::new(Arc::new(Vec::new())),
             #[cfg(feature = "mcp")]
@@ -2477,6 +2501,9 @@ impl DaemonEngine {
             for tool in extras {
                 registry.register(tool);
             }
+        }
+        if let Some(policy) = self.tool_policy.as_deref() {
+            registry.apply_policy(policy);
         }
 
         let mut agent_cfg = cfg.agent.clone();

@@ -206,6 +206,17 @@ pub trait Tool: Send + Sync {
     fn execute<'a>(&'a self, args: Value, ctx: &'a ToolContext) -> BoxFuture<'a, ToolOutput>;
 }
 
+/// Restrict-only admission policy for the model-visible tool registry.
+///
+/// A policy may hide a tool by returning `Err(reason)`. It cannot add tools,
+/// widen `ToolAccess`, or affect tools already executing. Implementations are
+/// ordinary host/distro code; the kernel never defines a built-in policy.
+/// Hosts should keep decisions stable across a session to preserve the
+/// Prompt Cache static prefix.
+pub trait ToolPolicy: Send + Sync {
+    fn admit(&self, tool: &dyn Tool) -> Result<(), String>;
+}
+
 /// Deterministic `BTreeMap`-ordered tool registry (stable ordering preserves Prompt Cache prefix).
 ///
 /// - `MainGate` is NEVER registered here.
@@ -282,6 +293,12 @@ impl ToolRegistry {
         self.tools.insert(tool.name().to_string(), tool);
     }
 
+    /// Remove tools refused by a host-supplied admission policy. Restrict-only:
+    /// policy cannot introduce tools or alter the remaining tools' metadata.
+    pub fn apply_policy(&mut self, policy: &dyn ToolPolicy) {
+        self.tools.retain(|_, tool| policy.admit(tool.as_ref()).is_ok());
+    }
+
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
     }
@@ -302,5 +319,37 @@ impl ToolRegistry {
                 },
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DenyOne(&'static str);
+
+    impl ToolPolicy for DenyOne {
+        fn admit(&self, tool: &dyn Tool) -> Result<(), String> {
+            if tool.name() == self.0 {
+                Err(format!("host policy denied {}", self.0))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn tool_policy_is_restrict_only_and_removes_tools_from_definitions() {
+        let ctx = ToolContext::default();
+        let mut registry = ToolRegistry::for_context(&ctx);
+        assert!(registry.get("calc").is_some());
+        assert!(registry.get("search_source").is_some());
+        let before = registry.names().len();
+
+        registry.apply_policy(&DenyOne("calc"));
+        assert!(registry.get("calc").is_none());
+        assert!(registry.get("search_source").is_some());
+        assert_eq!(registry.names().len(), before - 1);
+        assert!(registry.definitions().iter().all(|d| d.function.name != "calc"));
     }
 }

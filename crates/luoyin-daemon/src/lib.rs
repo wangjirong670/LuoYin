@@ -38,6 +38,7 @@ pub use engine::{
     build_session_key, parse_compact_command,
 };
 pub use error::DaemonError;
+pub use luoyin_runtime::ToolPolicy;
 pub use provider_profiles::{
     PROVIDER_PROFILES_FILENAME, ProbeProviderInput, ProviderConfigView, ProviderProfilesSnapshot,
     UpdateProviderConfigInput, UpsertProviderProfileInput, mask_api_key,

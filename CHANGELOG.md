@@ -5,6 +5,17 @@ All notable changes to `luoyin` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Restrict-only tool admission slot**: `luoyin_runtime::ToolPolicy` + `ToolRegistry::apply_policy`; `DaemonEngine::with_extensions_and_tool_policy` optionally filters model-visible tools before each turn. Existing constructors keep unrestricted v0.1.1 behavior; host/distro code owns all policy decisions.
+
+### Fixed
+- **write_file protected-name aliases**: normalize Win32 trailing dots/spaces before checking protected first components, with unit and actual-write regression coverage.
+
+### Changed
+- Neutralized industry-specific words in existing test fixtures; no behavior change.
+
 ## [0.1.1] - 2026-12-21
 
 ### Fixed

@@ -70,6 +70,7 @@ LuoYin 采用单向依赖的 4-crate Cargo Workspace（`luoyin-ledger` ⊂ `luoy
 - **会计三分法与双时间轴**：支持 `Posting-Kind: entry | estimate-change | correction`，分离业务发生时间（`Occurred-At`）与过账确认时间（`Confirmed-At`），红字冲正（`Corrects-Commit`）锚定 `main` 第一父链且保留原记录；合入前校验 `.git/config` 中的 `ledger.lastKnownMain` 以阻断外部历史重写。
 - **原生 `git` 可审计落盘**：基于纯 Rust `gix` 实现（运行期不调用 `git` 子进程），支持纯内存 ODB 干跑合并预览、CAS 双父合入、锚定在提案分支 HEAD（`<merge_commit>^2`）的 `refs/notes/verify`，以及下游 `X-<Distro>-*` 扩展 Trailer 原样透传。
 - **双内核扩展槽位**：支持注册纯同步可组合的 `CheckEvaluator` 扩展确定性验真器，并提供只允许收紧的 `GatePolicy` 钩子（默认 `NoopPolicy`），无法推翻内核 `FAIL` 阻断与物理底线。
+- **可选宿主工具准入槽位**：`DaemonEngine::with_extensions_and_tool_policy` 接受只收紧的 `ToolPolicy`，可在每回合前隐藏特定模型可见工具（如可选/MCP 工具）。不提供策略时行为不变；策略实现归宿主/发行版，不能新增工具或放宽内核不变量。
 
 ### 2. 极薄认知核与可选外设总线 (`luoyin-runtime`)
 - **标准 LLM 协议 + 离线 Mock**：支持 OpenAI Chat（含流式 `<think>...</think>` 思考分离）、OpenAI Responses、Anthropic Messages 及离线 `Mock` Provider；内置 5 秒不重试的 `probe_models` 连通性探针（报错信息自动脱敏密钥）。

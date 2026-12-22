@@ -59,5 +59,7 @@ pub use provider::{
     ChatRequestOptions, Provider, ProviderConfig, ProviderKind, ToolDefinitionSpec,
     ToolFunctionSpec, build_provider,
 };
-pub use tools::{ActiveLedgerBinding, Tool, ToolAccess, ToolContext, ToolOutput, ToolRegistry};
+pub use tools::{
+    ActiveLedgerBinding, Tool, ToolAccess, ToolContext, ToolOutput, ToolPolicy, ToolRegistry,
+};
 pub use transcript::{LoadedTranscript, TranscriptError, TranscriptRecord, TranscriptStore};
