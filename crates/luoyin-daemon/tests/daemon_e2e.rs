@@ -166,8 +166,8 @@ async fn health_status_read_only_and_local_cors_policy() {
 async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() {
     let data_dir = fresh_temp_dir("lifecycle_data");
     let source_dir = fresh_temp_dir("lifecycle_src");
-    let src_file = source_dir.join("invoice.txt");
-    fs::write(&src_file, "Line 1: Total due is 125.50 USD.\nLine 2: Approved.\n").unwrap();
+    let src_file = source_dir.join("record.txt");
+    fs::write(&src_file, "Line 1: Total is 125.50 units.\nLine 2: Approved.\n").unwrap();
 
     let engine = DaemonEngine::new(
         DaemonConfig {
@@ -245,7 +245,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
         .post(format!("{base}/api/ledgers/{ledger_id}/branches/draft-1/files"))
         .json(&json!({
             "path": "entry.md",
-            "content": "Total due: 125.50 USD\n",
+            "content": "Total: 125.50 units\n",
             "message": "draft entry"
         }))
         .send()
@@ -307,7 +307,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
             "kind": "entry",
             "occurred_at": "2026-03-10T10:00:00Z",
             "subject": "must fail",
-            "confirmed_by": "auditor",
+            "confirmed_by": "reviewer",
             "acknowledge_unverified": true
         }))
         .send()
@@ -351,7 +351,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
             "kind": "entry",
             "occurred_at": "2026-03-10T10:00:00Z",
             "subject": "yellow without ack",
-            "confirmed_by": "auditor",
+            "confirmed_by": "reviewer",
             "acknowledge_unverified": false
         }))
         .send()
@@ -369,13 +369,13 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
         .json(&json!({
             "kind": "entry",
             "occurred_at": "2026-03-10T10:00:00Z",
-            "summary": "verified invoice entry",
+            "summary": "verified record entry",
             "claims": [
                 {
                     "kind": "verify_quote",
                     "id": "q-1",
-                    "rel_path": "invoice.txt",
-                    "quote": "Total due is 125.50 USD."
+                    "rel_path": "record.txt",
+                    "quote": "Total is 125.50 units."
                 },
                 {
                     "kind": "calc",
@@ -414,7 +414,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
     );
 
     // 6. TOCTOU tampering on source file -> merge live re-verifies and blocks with 422!
-    fs::write(&src_file, "Line 1: Total due is 999.00 USD.\n").unwrap();
+    fs::write(&src_file, "Line 1: Total is 999.00 units.\n").unwrap();
     let merge_tampered = http
         .post(format!(
             "{base}/api/ledgers/{ledger_id}/branches/draft-1/merge"
@@ -425,7 +425,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
             "kind": "entry",
             "occurred_at": "2026-03-10T10:00:00Z",
             "subject": "tampered source",
-            "confirmed_by": "auditor"
+            "confirmed_by": "reviewer"
         }))
         .send()
         .await
@@ -433,7 +433,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
     assert_eq!(merge_tampered.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     // Restore source and seal onto main with X-<Distro>-* extension trailer
-    fs::write(&src_file, "Line 1: Total due is 125.50 USD.\nLine 2: Approved.\n").unwrap();
+    fs::write(&src_file, "Line 1: Total is 125.50 units.\nLine 2: Approved.\n").unwrap();
     let merge_ok = http
         .post(format!(
             "{base}/api/ledgers/{ledger_id}/branches/draft-1/merge"
@@ -443,8 +443,8 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
             "expected_main_head": initial_main_head,
             "kind": "entry",
             "occurred_at": "2026-03-10T10:00:00Z",
-            "subject": "seal invoice 1",
-            "confirmed_by": "auditor",
+            "subject": "seal record 1",
+            "confirmed_by": "reviewer",
             "session_ref": "sess-audit-1",
             "extra_trailers": [["X-Acme-Ticket", "INV-2026-001"]],
             "delete_branch": true
@@ -470,7 +470,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
         .post(format!("{base}/api/ledgers/{ledger_id}/branches/corr-1/files"))
         .json(&json!({
             "path": "entry.md",
-            "content": "Corrected Total due: 125.50 USD (backdated)\n"
+            "content": "Corrected total: 125.50 units (backdated)\n"
         }))
         .send()
         .await
@@ -491,7 +491,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
             "occurred_at": "2026-03-01T08:00:00Z",
             "corrects_commit": commit1_oid,
             "subject": "backdated correction",
-            "confirmed_by": "auditor",
+            "confirmed_by": "reviewer",
             "acknowledge_unverified": false
         }))
         .send()
@@ -543,7 +543,7 @@ async fn ledger_branch_preview_three_light_toctou_and_dual_timeline_lifecycle() 
     assert!(exp["markdown"]
         .as_str()
         .unwrap()
-        .contains("Corrected Total due: 125.50 USD"));
+        .contains("Corrected total: 125.50 units"));
 
     // Create and delete a scratch branch
     let scratch = http

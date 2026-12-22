@@ -412,7 +412,7 @@ fn end_to_end_draft_verify_seal_correction_dual_timeline_and_native_git_abi() {
         "--subject",
         "seal verified entry 1",
         "--confirmed-by",
-        "chief-auditor",
+        "chief-reviewer",
         "--session-ref",
         "sess-cli-audit-1",
         "--trailer",
@@ -478,7 +478,7 @@ fn end_to_end_draft_verify_seal_correction_dual_timeline_and_native_git_abi() {
         "--subject",
         "backdated correction",
         "--confirmed-by",
-        "chief-auditor",
+        "chief-reviewer",
         "--json",
     ]);
     assert!(merge2.status.success(), "stderr: {}", String::from_utf8_lossy(&merge2.stderr));
@@ -564,7 +564,7 @@ fn end_to_end_draft_verify_seal_correction_dual_timeline_and_native_git_abi() {
     assert!(log_text.contains("Posting-Kind: entry"));
     assert!(log_text.contains("Posting-Kind: correction"));
     assert!(log_text.contains(&format!("Corrects-Commit: {commit1_oid}")));
-    assert!(log_text.contains("Confirmed-By: chief-auditor"));
+    assert!(log_text.contains("Confirmed-By: chief-reviewer"));
     assert!(log_text.contains("Session-Ref: sess-cli-audit-1"));
     assert!(log_text.contains("X-Distro-Ticket: AUD-42"));
     assert!(log_text.contains("Verified-Report-Sha256: "));

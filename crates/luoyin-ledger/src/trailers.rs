@@ -409,7 +409,7 @@ mod tests {
             kind: PostingKind::Entry,
             occurred_at: "2026-04-01".into(),
             corrects_commit: None,
-            confirmed_by: "auditor-1".into(),
+            confirmed_by: "reviewer-1".into(),
             confirmed_at: "2026-04-02T09:00:00Z".into(),
             verified_summary: "PASS (pass=2, unverified=0, fail=0)".into(),
             verified_report_sha256: "a".repeat(64),

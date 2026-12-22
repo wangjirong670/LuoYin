@@ -174,7 +174,7 @@ mod tests {
                 kind,
                 occurred_at: occurred_at.into(),
                 corrects_commit: corrects,
-                confirmed_by: "auditor".into(),
+                confirmed_by: "reviewer".into(),
                 confirmed_at: confirmed_at.into(),
                 verified_summary: "PASS (pass=1, unverified=0, fail=0)".into(),
                 verified_report_sha256: "b".repeat(64),

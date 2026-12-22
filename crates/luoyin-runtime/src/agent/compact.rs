@@ -338,8 +338,8 @@ mod tests {
     async fn semantic_compaction_uses_provider_and_falls_back_cleanly_on_error() {
         let history = vec![
             ChatMessage::system("Static prefix"),
-            ChatMessage::user("We checked invoice.txt line 4 and found 125.50 USD."),
-            ChatMessage::assistant("Noted invoice.txt 125.50 USD on branch draft-1."),
+            ChatMessage::user("We checked record.txt line 4 and found 125.50 units."),
+            ChatMessage::assistant("Noted record.txt 125.50 units on branch draft-1."),
             ChatMessage::user("Now verify calc."),
             ChatMessage::assistant("Calc verified."),
             ChatMessage::user("Next step?"),
@@ -347,7 +347,7 @@ mod tests {
 
         // 1. Provider succeeds -> semantic summary embedded in paired User+Assistant and Anthropic-safe.
         let mock_ok = MockProvider::from_scripts([MockTurnScript::text(
-            "Semantic summary: invoice.txt (125.50 USD) drafted on branch draft-1.",
+            "Semantic summary: record.txt (125.50 units) drafted on branch draft-1.",
         )]);
         let out_ok = compact_history_with_provider(
             &mock_ok,
@@ -355,12 +355,12 @@ mod tests {
             1,
             2,
             1000,
-            Some("keep monetary amounts"),
+            Some("keep numeric amounts"),
             CancellationToken::new(),
         )
         .await
         .expect("semantic compaction");
-        assert!(out_ok.summary.contains("Semantic summary: invoice.txt"));
+        assert!(out_ok.summary.contains("Semantic summary: record.txt"));
         assert_eq!(out_ok.compacted_history[0], history[0]);
         assert_eq!(out_ok.compacted_history[2].role, Role::Assistant);
 
@@ -406,7 +406,7 @@ mod tests {
         )
         .await
         .expect("fallback deterministic compaction");
-        assert!(out_fb.summary.contains("invoice.txt"));
+        assert!(out_fb.summary.contains("record.txt"));
         assert_eq!(out_fb.compacted_history[2].role, Role::Assistant);
     }
 }
