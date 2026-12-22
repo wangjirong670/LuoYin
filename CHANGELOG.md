@@ -5,7 +5,7 @@ All notable changes to `luoyin` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.2] - 2026-12-23
 
 ### Added
 - **Restrict-only tool admission slot**: `luoyin_runtime::ToolPolicy` + `ToolRegistry::apply_policy`; `DaemonEngine::with_extensions_and_tool_policy` optionally filters model-visible tools before each turn. Existing constructors keep unrestricted v0.1.1 behavior; host/distro code owns all policy decisions.
